@@ -966,7 +966,7 @@ class DownloadService extends GetxService {
     if (audioStatus == DownloadStatus.failDownload) {
       status = DownloadStatus.failDownloadAudio;
     } else if (videoStatus == DownloadStatus.failDownload) {
-      status = videoStatus;
+      status = videoStatus!;
     } else {
       status = videoStatus ?? DownloadStatus.pause;
     }
