@@ -32,6 +32,48 @@ class _DownloadingPageState extends State<DownloadingPage>
   RxList<BiliDownloadEntryInfo> get state => _waitDownloadQueue;
 
   @override
+  void initState() {
+    super.initState();
+    // 进入页面时按同时下载数上限自动补位启动等待中的任务
+    _downloadService.waitForInitialization.then((_) {
+      if (mounted) {
+        _downloadService.startNextIfNeeded();
+      }
+    });
+  }
+
+  /// 同时下载数（1-8）设置弹窗
+  void _showConcurrentDialog() {
+    int temp = DownloadService.maxConcurrentDownloads;
+    showConfirmDialog(
+      context: context,
+      title: const Text('同时下载数'),
+      content: StatefulBuilder(
+        builder: (context, setState) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 4,
+            children: [
+              Text('同时下载 $temp 个视频'),
+              Slider(
+                value: temp.toDouble(),
+                min: 1,
+                max: 8,
+                divisions: 7,
+                label: '$temp',
+                onChanged: (value) => setState(() => temp = value.round()),
+              ),
+            ],
+          );
+        },
+      ),
+      onConfirm: () {
+        _downloadService.applyMaxConcurrentDownloads(temp);
+      },
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Obx(() {
       final enableMultiSelect = this.enableMultiSelect.value;
@@ -48,6 +90,21 @@ class _DownloadingPageState extends State<DownloadingPage>
             child: AppBar(
               title: const Text('正在缓存'),
               actions: [
+                IconButton(
+                  tooltip: '同时下载数',
+                  onPressed: _showConcurrentDialog,
+                  icon: const Icon(Icons.speed_outlined),
+                ),
+                IconButton(
+                  tooltip: '全部暂停',
+                  onPressed: () => _downloadService.pauseAll(),
+                  icon: const Icon(Icons.pause_circle_outline_outlined),
+                ),
+                IconButton(
+                  tooltip: '全部开始',
+                  onPressed: () => _downloadService.resumeAll(),
+                  icon: const Icon(Icons.play_circle_outline_outlined),
+                ),
                 IconButton(
                   tooltip: '多选',
                   onPressed: () {
@@ -113,9 +170,6 @@ class _DownloadingPageState extends State<DownloadingPage>
       onConfirm: () async {
         SmartDialog.showLoading();
         final allChecked = this.allChecked.toSet();
-        final isDownloading =
-            _downloadService.curDownload.value?.status ==
-            DownloadStatus.downloading;
         for (final entry in allChecked) {
           await _downloadService.deleteDownload(
             entry: entry,
@@ -124,9 +178,7 @@ class _DownloadingPageState extends State<DownloadingPage>
           );
         }
         _downloadService.waitDownloadQueue.removeWhere(allChecked.contains);
-        if (isDownloading && _downloadService.curDownload.value == null) {
-          _downloadService.nextDownload();
-        }
+        _downloadService.startNextIfNeeded();
         if (enableMultiSelect.value) {
           rxCount.value = 0;
           enableMultiSelect.value = false;

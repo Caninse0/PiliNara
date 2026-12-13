@@ -1898,6 +1898,10 @@ abstract final class Pref {
   static bool get cachePlayInfo =>
       _setting.get(SettingBoxKey.cachePlayInfo, defaultValue: true);
 
+  /// 离线缓存的同时下载数（1-8）
+  static int get maxConcurrentDownloads =>
+      _setting.get(SettingBoxKey.maxConcurrentDownloads, defaultValue: 3);
+
   static bool get autoWearMedal =>
       _setting.get(SettingBoxKey.autoWearMedal, defaultValue: false);
 }
