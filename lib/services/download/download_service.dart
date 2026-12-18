@@ -66,13 +66,13 @@ class DownloadService extends GetxService {
   int? _curCid;
   int? get curCid => _curCid;
 
-  /// 离线缓存的同时下载数上限（1-8）
+  /// 离线缓存的同时下载数上限（1-16）
   static int get maxConcurrentDownloads => Pref.maxConcurrentDownloads;
 
   static void setMaxConcurrentDownloads(int value) {
     GStorage.setting.put(
       SettingBoxKey.maxConcurrentDownloads,
-      value.clamp(1, 8),
+      value.clamp(1, 16),
     );
   }
 

@@ -42,7 +42,7 @@ class _DownloadingPageState extends State<DownloadingPage>
     });
   }
 
-  /// 同时下载数（1-8）设置弹窗
+  /// 同时下载数（1-16）设置弹窗
   void _showConcurrentDialog() {
     int temp = DownloadService.maxConcurrentDownloads;
     showConfirmDialog(
@@ -58,8 +58,8 @@ class _DownloadingPageState extends State<DownloadingPage>
               Slider(
                 value: temp.toDouble(),
                 min: 1,
-                max: 8,
-                divisions: 7,
+                max: 16,
+                divisions: 15,
                 label: '$temp',
                 onChanged: (value) => setState(() => temp = value.round()),
               ),
