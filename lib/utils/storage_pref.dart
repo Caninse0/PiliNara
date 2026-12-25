@@ -530,10 +530,13 @@ abstract final class Pref {
   );
 
   static CDNService get defaultCDNService {
-    if (_setting.get(SettingBoxKey.CDNService) case final String cdnName) {
-      return CDNService.values.byName(cdnName);
+    final stored = _setting.get(SettingBoxKey.CDNService);
+    if (stored is String && stored != CDNService.baseUrl.name) {
+      return CDNService.values.byName(stored);
     }
-    return CDNService.backupUrl;
+    // 基础URL 可能命中 PCDN 被运营商屏蔽：
+    // 未设置过 CDN，或曾选过“基础URL”时，默认改走华为云融合CDN（hw）
+    return CDNService.hw;
   }
 
   static String? get customCDNUrl {
