@@ -59,19 +59,28 @@ class DownloadService extends GetxService {
   final waitDownloadQueue = RxList<BiliDownloadEntryInfo>();
   final downloadList = <BiliDownloadEntryInfo>[];
 
+  /// 正在进行的下载任务（key: cid），支持多个视频同时下载
+  final Map<int, _DownloadTask> _activeTasks = {};
+
+  /// 最近开始下载的任务 cid（供 UI 高亮"当前下载"）
   int? _curCid;
   int? get curCid => _curCid;
-  final curDownload = Rxn<BiliDownloadEntryInfo>();
-  void _updateCurStatus(DownloadStatus status) {
-    if (curDownload.value != null) {
-      curDownload
-        ..value!.status = status
-        ..refresh();
-    }
+
+  /// 离线缓存的同时下载数上限（1-16）
+  static int get maxConcurrentDownloads => Pref.maxConcurrentDownloads;
+
+  static void setMaxConcurrentDownloads(int value) {
+    GStorage.setting.put(
+      SettingBoxKey.maxConcurrentDownloads,
+      value.clamp(1, 16),
+    );
   }
 
-  DownloadManager? _downloadManager;
-  DownloadManager? _audioDownloadManager;
+  /// 更新同时下载数并按新上限补位启动
+  void applyMaxConcurrentDownloads(int value) {
+    setMaxConcurrentDownloads(value);
+    startNextIfNeeded();
+  }
 
   late Future<void> waitForInitialization;
 
@@ -325,9 +334,7 @@ class DownloadService extends GetxService {
       ..entryDirPath = entryDirPath
       ..status = DownloadStatus.wait;
     waitDownloadQueue.add(entry);
-    if (curDownload.value?.status.isDownloading != true) {
-      queueDownload(entry);
-    }
+    startNextIfNeeded();
   }
 
   Future<Directory> _getDownloadEntryDir(BiliDownloadEntryInfo entry) async {
@@ -362,20 +369,21 @@ class DownloadService extends GetxService {
   }
 
   Future<void> _prepareDownload(BiliDownloadEntryInfo entry) async {
-    await _downloadManager?.cancel(isDelete: false);
-    await _audioDownloadManager?.cancel(isDelete: false);
-    _downloadManager = null;
-    _audioDownloadManager = null;
-    if (curDownload.value case final curEntry?) {
-      if (curEntry.status.isDownloading) {
-        curEntry.status = .pause;
-      }
+    if (entry.isCompleted || _activeTasks.containsKey(entry.cid)) {
+      return;
     }
-
+    // 已达同时下载数上限：留在队列里等待补位
+    if (_activeTasks.length >= Pref.maxConcurrentDownloads) {
+      if (entry.status != DownloadStatus.wait) {
+        entry.status = DownloadStatus.wait;
+        waitDownloadQueue.refresh();
+      }
+      return;
+    }
+    final task = _DownloadTask(entry);
+    _activeTasks[entry.cid] = task;
     _curCid = entry.cid;
-    curDownload.value = entry;
-    waitDownloadQueue.refresh();
-    await _startDownload(entry);
+    await _startDownload(task);
   }
 
   Future<bool> downloadDanmaku({
@@ -393,7 +401,8 @@ class DownloadService extends GetxService {
     if (isUpdate || !danmakuFile.existsSync()) {
       try {
         if (!isUpdate) {
-          _updateCurStatus(DownloadStatus.getDanmaku);
+          entry.status = DownloadStatus.getDanmaku;
+          waitDownloadQueue.refresh();
         }
         final seg = (entry.totalTimeMilli / DmUtils.segLength).ceil();
         if (seg <= 0) {
@@ -420,7 +429,8 @@ class DownloadService extends GetxService {
         return true;
       } catch (e) {
         if (!isUpdate) {
-          _updateCurStatus(DownloadStatus.failDanmaku);
+          entry.status = DownloadStatus.failDanmaku;
+          waitDownloadQueue.refresh();
         }
         if (kDebugMode) SmartDialog.showToast(e.toString());
         return false;
@@ -761,9 +771,15 @@ class DownloadService extends GetxService {
     return false;
   }
 
-  Future<void> _startDownload(BiliDownloadEntryInfo entry) async {
+  Future<void> _startDownload(_DownloadTask task) async {
+    final entry = task.entry;
     try {
       if (!await downloadDanmaku(entry: entry)) {
+        _finishTask(task);
+        return;
+      }
+      if (task.cancelled) {
+        _finishTask(task);
         return;
       }
 
@@ -772,7 +788,8 @@ class DownloadService extends GetxService {
         updateUgcSegments(entry);
       }
 
-      _updateCurStatus(DownloadStatus.getPlayUrl);
+      entry.status = DownloadStatus.getPlayUrl;
+      waitDownloadQueue.refresh();
 
       // 上游的 DownloadHttp.getVideoUrl 会把 pgc 的 clipInfoList 写进 entry.segments，
       // 本 fork 改为经 DownloadVideoUrlResult 同时取回（供 playback_meta 使用），
@@ -812,7 +829,8 @@ class DownloadService extends GetxService {
         if (cachePlayInfo) updatePlayInfo(entry),
       ]);
 
-      if (curDownload.value?.cid != entry.cid) {
+      if (task.cancelled) {
+        _finishTask(task);
         return;
       }
 
@@ -820,27 +838,27 @@ class DownloadService extends GetxService {
       switch (mediaFileInfo) {
         case Type1 mediaFileInfo:
           final first = mediaFileInfo.segmentList.first;
-          _downloadManager = DownloadManager(
+          task.videoManager = DownloadManager(
             url: first.url,
             path: path.join(videoDir.path, PathUtils.videoNameType1),
-            onReceiveProgress: _onReceive,
-            onDone: _onDone,
+            onReceiveProgress: (progress, total) => _onReceive(task, progress, total),
+            onDone: ([error]) => _onVideoDone(task, error),
           );
           break;
         case Type2 mediaFileInfo:
-          _downloadManager = DownloadManager(
+          task.videoManager = DownloadManager(
             url: mediaFileInfo.video.first.baseUrl,
             path: path.join(videoDir.path, PathUtils.videoNameType2),
-            onReceiveProgress: _onReceive,
-            onDone: _onDone,
+            onReceiveProgress: (progress, total) => _onReceive(task, progress, total),
+            onDone: ([error]) => _onVideoDone(task, error),
           );
           final audio = mediaFileInfo.audio;
           if (audio != null && audio.isNotEmpty) {
-            _audioDownloadManager = DownloadManager(
+            task.audioManager = DownloadManager(
               url: audio.first.baseUrl,
               path: path.join(videoDir.path, PathUtils.audioNameType2),
               onReceiveProgress: null,
-              onDone: _onAudioDone,
+              onDone: ([error]) => _onAudioDone(task, error),
             );
           }
           late final first = mediaFileInfo.video.first;
@@ -856,11 +874,22 @@ class DownloadService extends GetxService {
           break;
       }
     } catch (e, s) {
-      _updateCurStatus(DownloadStatus.failPlayUrl);
+      entry.status = DownloadStatus.failPlayUrl;
+      waitDownloadQueue.refresh();
+      _finishTask(task);
       if (kDebugMode) {
         debugPrint('get download url error: $e\n\n$s');
       }
     }
+  }
+
+  /// 任务收尾：从活动任务表移除并尝试补位启动下一个下载
+  void _finishTask(_DownloadTask task) {
+    if (identical(_activeTasks[task.entry.cid], task)) {
+      _activeTasks.remove(task.entry.cid);
+    }
+    waitDownloadQueue.refresh();
+    startNextIfNeeded();
   }
 
   Future<void> _updateBiliDownloadEntryJson(BiliDownloadEntryInfo entry) {
@@ -870,79 +899,174 @@ class DownloadService extends GetxService {
     });
   }
 
-  void _onReceive(int progress, int total) {
-    if (curDownload.value case final entry?) {
-      if (progress == 0 && total != 0) {
-        _updateBiliDownloadEntryJson(entry..totalBytes = total);
-      }
-      entry
-        ..downloadedBytes = progress
-        ..status = DownloadStatus.downloading;
-      curDownload.refresh();
+  void _onReceive(_DownloadTask task, int progress, int total) {
+    if (task.cancelled) {
+      return;
     }
+    final entry = task.entry;
+    if (progress == 0 && total != 0) {
+      _updateBiliDownloadEntryJson(entry..totalBytes = total);
+    }
+    entry
+      ..downloadedBytes = progress
+      ..status = DownloadStatus.downloading;
+    waitDownloadQueue.refresh();
   }
 
-  void _onDone([Object? error]) {
-    if (error != null) {
-      _updateCurStatus(_downloadManager?.status ?? DownloadStatus.pause);
+  void _onVideoDone(_DownloadTask task, [Object? error]) {
+    final entry = task.entry;
+    if (task.cancelled) {
+      _finishTask(task);
       return;
     }
 
-    final status = switch (_audioDownloadManager?.status) {
+    if (error != null) {
+      entry.status = task.videoManager?.status ?? DownloadStatus.pause;
+      waitDownloadQueue.refresh();
+      // 音频仍在下载时等音频结束后再收尾
+      if (task.audioManager?.status != DownloadStatus.downloading) {
+        _finishTask(task);
+      }
+      return;
+    }
+
+    final audioStatus = task.audioManager?.status;
+    final status = switch (audioStatus) {
       DownloadStatus.downloading => DownloadStatus.audioDownloading,
       DownloadStatus.failDownload => DownloadStatus.failDownloadAudio,
-      _ => _downloadManager?.status ?? DownloadStatus.pause,
+      _ => task.videoManager?.status ?? DownloadStatus.pause,
     };
-    _updateCurStatus(status);
+    entry
+      ..downloadedBytes = entry.totalBytes
+      ..status = status;
+    waitDownloadQueue.refresh();
 
-    if (curDownload.value case final curEntryInfo?) {
-      curEntryInfo.downloadedBytes = curEntryInfo.totalBytes;
-      if (status == DownloadStatus.completed) {
-        _completeDownload();
-      } else {
-        _updateBiliDownloadEntryJson(curEntryInfo);
-      }
-    }
-  }
-
-  void _onAudioDone([Object? error]) {
-    if (_downloadManager?.status == DownloadStatus.completed) {
-      if (error == null) {
-        _completeDownload();
-      } else {
-        final status = _audioDownloadManager?.status ?? DownloadStatus.pause;
-        _updateCurStatus(
-          status == DownloadStatus.failDownload
-              ? DownloadStatus.failDownloadAudio
-              : status,
-        );
-      }
-    }
-  }
-
-  Future<void> _completeDownload() async {
-    final entry = curDownload.value;
-    if (entry == null) {
+    if (audioStatus == DownloadStatus.downloading) {
+      // 音频还在下载，由 _onAudioDone 统一收尾
+      _updateBiliDownloadEntryJson(entry);
       return;
     }
+    if (status == DownloadStatus.completed) {
+      _completeDownload(task);
+    } else {
+      _updateBiliDownloadEntryJson(entry);
+      _finishTask(task);
+    }
+  }
+
+  void _onAudioDone(_DownloadTask task, [Object? error]) {
+    final videoStatus = task.videoManager?.status;
+    if (videoStatus == DownloadStatus.downloading) {
+      // 视频仍在下载，由 _onVideoDone 统一收尾
+      return;
+    }
+    final entry = task.entry;
+    final audioStatus = task.audioManager?.status ?? DownloadStatus.pause;
+    final DownloadStatus status;
+    if (audioStatus == DownloadStatus.failDownload) {
+      status = DownloadStatus.failDownloadAudio;
+    } else if (videoStatus == DownloadStatus.failDownload) {
+      status = videoStatus!;
+    } else {
+      status = videoStatus ?? DownloadStatus.pause;
+    }
+    entry.status = status;
+    waitDownloadQueue.refresh();
+    if (status == DownloadStatus.completed) {
+      _completeDownload(task);
+    } else {
+      _updateBiliDownloadEntryJson(entry);
+      _finishTask(task);
+    }
+  }
+
+  Future<void> _completeDownload(_DownloadTask task) async {
+    if (task.finishing) {
+      return;
+    }
+    task.finishing = true;
+    final entry = task.entry;
     entry
       ..downloadedBytes = entry.totalBytes
       ..isCompleted = true;
     await _updateBiliDownloadEntryJson(entry);
     waitDownloadQueue.remove(entry);
+    if (identical(_activeTasks[entry.cid], task)) {
+      _activeTasks.remove(entry.cid);
+    }
     downloadList.insert(0, entry);
     flagNotifier.refresh();
-    _curCid = null;
-    curDownload.value = null;
-    _downloadManager = null;
-    _audioDownloadManager = null;
-    nextDownload();
+    if (_curCid == entry.cid) {
+      _curCid = null;
+    }
+    startNextIfNeeded();
   }
 
-  void nextDownload() {
-    if (waitDownloadQueue.isNotEmpty) {
-      queueDownload(waitDownloadQueue.first);
+  /// 按同时下载数上限，从等待队列里补位启动下载
+  void startNextIfNeeded() {
+    final max = Pref.maxConcurrentDownloads;
+    for (final entry in waitDownloadQueue) {
+      if (_activeTasks.length >= max) {
+        break;
+      }
+      if (_activeTasks.containsKey(entry.cid) ||
+          entry.status != DownloadStatus.wait) {
+        continue;
+      }
+      queueDownload(entry);
     }
+  }
+
+  /// 暂停单个下载任务
+  Future<void> pauseEntry(BiliDownloadEntryInfo entry) async {
+    final task = _activeTasks[entry.cid];
+    if (task == null) {
+      if (entry.status.isDownloading) {
+        entry.status = DownloadStatus.pause;
+        waitDownloadQueue.refresh();
+      }
+      return;
+    }
+    entry.status = DownloadStatus.pause;
+    task.cancelled = true;
+    await task.videoManager?.cancel(isDelete: false);
+    await task.audioManager?.cancel(isDelete: false);
+    task
+      ..videoManager = null
+      ..audioManager = null;
+    await _updateBiliDownloadEntryJson(entry);
+    if (identical(_activeTasks[entry.cid], task)) {
+      _activeTasks.remove(entry.cid);
+    }
+    waitDownloadQueue.refresh();
+    startNextIfNeeded();
+  }
+
+  /// 全部暂停：正在下载的任务与等待中的任务都置为暂停
+  Future<void> pauseAll() async {
+    for (final entry in waitDownloadQueue) {
+      if (entry.status == DownloadStatus.wait || entry.status.isDownloading) {
+        entry.status = DownloadStatus.pause;
+      }
+    }
+    waitDownloadQueue.refresh();
+    for (final task in _activeTasks.values.toList()) {
+      task.cancelled = true;
+      await task.videoManager?.cancel(isDelete: false);
+      await task.audioManager?.cancel(isDelete: false);
+      await _updateBiliDownloadEntryJson(task.entry);
+    }
+  }
+
+  /// 全部开始：把未完成的任务置为等待，并按上限补位启动
+  void resumeAll() {
+    for (final entry in waitDownloadQueue) {
+      if (entry.status != DownloadStatus.wait) {
+        entry.status = DownloadStatus.wait;
+      }
+    }
+    waitDownloadQueue.refresh();
+    startNextIfNeeded();
   }
 
   Future<void> deleteDownload({
@@ -952,17 +1076,20 @@ class DownloadService extends GetxService {
     bool refresh = true,
     bool downloadNext = true,
   }) async {
+    final task = _activeTasks.remove(entry.cid);
+    if (task != null) {
+      task.cancelled = true;
+      await task.videoManager?.cancel(isDelete: true);
+      await task.audioManager?.cancel(isDelete: true);
+      if (_curCid == entry.cid) {
+        _curCid = null;
+      }
+    }
     if (removeList) {
       downloadList.remove(entry);
     }
     if (removeQueue) {
       waitDownloadQueue.remove(entry);
-    }
-    if (curDownload.value?.cid == entry.cid) {
-      await cancelDownload(
-        isDelete: true,
-        downloadNext: downloadNext,
-      );
     }
     final downloadDir = Directory(entry.pageDirPath);
     if (downloadDir.existsSync()) {
@@ -978,6 +1105,9 @@ class DownloadService extends GetxService {
     if (refresh) {
       flagNotifier.refresh();
     }
+    if (downloadNext && task != null) {
+      startNextIfNeeded();
+    }
   }
 
   Future<void> deletePage({
@@ -988,31 +1118,6 @@ class DownloadService extends GetxService {
     downloadList.removeWhere((e) => e.pageDirPath == pageDirPath);
     if (refresh) {
       flagNotifier.refresh();
-    }
-  }
-
-  Future<void> cancelDownload({
-    required bool isDelete,
-    bool downloadNext = true,
-  }) async {
-    await _downloadManager?.cancel(isDelete: isDelete);
-    await _audioDownloadManager?.cancel(isDelete: isDelete);
-    _downloadManager = null;
-    _audioDownloadManager = null;
-    if (!isDelete) {
-      final entry = curDownload.value;
-      if (entry != null) {
-        await _updateBiliDownloadEntryJson(entry);
-      }
-    }
-    if (isDelete) {
-      _curCid = null;
-      curDownload.value = null;
-    } else {
-      _updateCurStatus(DownloadStatus.pause);
-    }
-    if (downloadNext) {
-      nextDownload();
     }
   }
 
@@ -1110,6 +1215,21 @@ class DownloadService extends GetxService {
         .trim();
     return '${clean.isEmpty ? 'video' : clean}_$avid';
   }
+}
+
+/// 一次下载任务（一个视频条目可能同时含视频流与音频流两个 manager）
+class _DownloadTask {
+  _DownloadTask(this.entry);
+
+  final BiliDownloadEntryInfo entry;
+
+  /// 用户主动暂停/删除后置位，任务在关键节点检查后自行退出
+  bool cancelled = false;
+
+  /// 已进入完成收尾流程，防止视频/音频流双触发
+  bool finishing = false;
+  DownloadManager? videoManager;
+  DownloadManager? audioManager;
 }
 
 typedef SetNotifier = Set<VoidCallback>;
