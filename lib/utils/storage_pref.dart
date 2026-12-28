@@ -1942,4 +1942,19 @@ abstract final class Pref {
 
   static bool get autoWearMedal =>
       _setting.get(SettingBoxKey.autoWearMedal, defaultValue: false);
+
+  /// 自定义 API 反代域名（覆盖 api.bilibili.com）。
+  /// 支持完整 origin（https://xxx）或纯域名（自动补 https://），未设置返回 null。
+  static Uri? get customApiOrigin {
+    final value = _setting.get(SettingBoxKey.customApiBaseUrl);
+    if (value is! String) return null;
+    var v = value.trim();
+    if (v.isEmpty) return null;
+    if (!v.startsWith('http://') && !v.startsWith('https://')) {
+      v = 'https://$v';
+    }
+    final uri = Uri.tryParse(v);
+    if (uri == null || uri.host.isEmpty) return null;
+    return uri;
+  }
 }

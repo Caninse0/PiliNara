@@ -38,6 +38,7 @@ class Request {
   static void setCookie() {
     accountManager = AccountManager();
     dio.interceptors.add(accountManager);
+    dio.interceptors.add(_CustomApiHostInterceptor());
     Accounts.refresh();
     LoginUtils.setWebCookie();
 
@@ -386,4 +387,40 @@ class Request {
     responseBytesDecoder(responseBytes, responseBody.headers),
     allowMalformed: true,
   );
+}
+
+/// 自定义 API 反代：把发往 api.bilibili.com 的请求改写到用户设置的反代域名。
+///
+/// Cookie 的读写仍按官方域名进行：
+/// - onRequest：本拦截器在 AccountManager 之后注册，Cookie 已按官方域名注入完毕；
+/// - onResponse：拦截器响应顺序与注册顺序相反，本拦截器先把 uri 还原为官方域名，
+///   再由 AccountManager 按 api.bilibili.com 保存/匹配 Set-Cookie。
+class _CustomApiHostInterceptor extends Interceptor {
+  static const String _officialHost = 'api.bilibili.com';
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    final origin = Pref.customApiOrigin;
+    if (origin != null && options.uri.host == _officialHost) {
+      options.uri = options.uri.replace(
+        scheme: origin.scheme,
+        host: origin.host,
+        port: origin.hasPort ? origin.port : null,
+      );
+      options.extra['_customApiRewritten'] = true;
+    }
+    handler.next(options);
+  }
+
+  @override
+  void onResponse(Response response, ResponseInterceptorHandler handler) {
+    if (response.requestOptions.extra['_customApiRewritten'] == true) {
+      response.requestOptions.uri = response.requestOptions.uri.replace(
+        scheme: 'https',
+        host: _officialHost,
+        port: 0,
+      );
+    }
+    handler.next(response);
+  }
 }
