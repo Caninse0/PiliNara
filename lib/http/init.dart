@@ -393,34 +393,52 @@ class Request {
 ///
 /// Cookie 的读写仍按官方域名进行：
 /// - onRequest：本拦截器在 AccountManager 之后注册，Cookie 已按官方域名注入完毕；
-/// - onResponse：拦截器响应顺序与注册顺序相反，本拦截器先把 uri 还原为官方域名，
-///   再由 AccountManager 按 api.bilibili.com 保存/匹配 Set-Cookie。
+/// - onResponse/onError：拦截器响应顺序与注册顺序相反，本拦截器先把 uri 还原为
+///   官方域名，再由 AccountManager 按 api.bilibili.com 保存/匹配 Set-Cookie。
 class _CustomApiHostInterceptor extends Interceptor {
   static const String _officialHost = 'api.bilibili.com';
+  static const String _origBaseUrlKey = '_customApiOrigBaseUrl';
+  static const String _origPathKey = '_customApiOrigPath';
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
     final origin = Pref.customApiOrigin;
     if (origin != null && options.uri.host == _officialHost) {
-      options.uri = options.uri.replace(
+      final newUri = options.uri.replace(
         scheme: origin.scheme,
         host: origin.host,
         port: origin.hasPort ? origin.port : null,
       );
-      options.extra['_customApiRewritten'] = true;
+      options.extra[_origBaseUrlKey] = options.baseUrl;
+      options.extra[_origPathKey] = options.path;
+      // uri 为只读 getter（baseUrl+path 解析而来），改写须通过 baseUrl/path
+      options
+        ..baseUrl = ''
+        ..path = newUri.toString();
     }
     handler.next(options);
   }
 
+  void _restore(RequestOptions options) {
+    if (options.extra.containsKey(_origPathKey)) {
+      options
+        ..baseUrl = options.extra[_origBaseUrlKey] as String? ?? ''
+        ..path = options.extra[_origPathKey] as String;
+      options.extra
+        ..remove(_origPathKey)
+        ..remove(_origBaseUrlKey);
+    }
+  }
+
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) {
-    if (response.requestOptions.extra['_customApiRewritten'] == true) {
-      response.requestOptions.uri = response.requestOptions.uri.replace(
-        scheme: 'https',
-        host: _officialHost,
-        port: 0,
-      );
-    }
+    _restore(response.requestOptions);
     handler.next(response);
+  }
+
+  @override
+  void onError(DioException err, ErrorInterceptorHandler handler) {
+    _restore(err.requestOptions);
+    handler.next(err);
   }
 }
