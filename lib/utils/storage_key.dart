@@ -224,7 +224,8 @@ abstract final class SettingBoxKey {
       blockReplyAtCount = 'blockReplyAtCount',
       filterIntro = 'filterIntro',
       showRefreshFAB = 'showRefreshFAB',
-      autoWearMedal = 'autoWearMedal';
+      autoWearMedal = 'autoWearMedal',
+      customApiBaseUrl = 'customApiBaseUrl';
 
   static const String enableAiChat = 'enableAiChat',
       aiApiUrl = 'aiApiUrl',

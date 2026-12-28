@@ -280,6 +280,15 @@ List<SettingsModel> get extraSettings => [
     ),
   ),
   NormalModel(
+    title: '自定义 API 域名',
+    getSubtitle: () =>
+        Pref.customApiOrigin != null
+        ? '当前：${Pref.customApiOrigin}（重启后生效）'
+        : '反代 api.bilibili.com，规避 PCDN 线路分配',
+    leading: const Icon(Icons.dns_outlined),
+    onTap: _showCustomApiDialog,
+  ),
+  NormalModel(
     title: '最大缓存大小',
     getSubtitle: () => '当前最大缓存大小: 「${Pref.maxCacheSize.formatSize}」',
     leading: const Icon(Icons.delete_outlined),
@@ -580,6 +589,63 @@ void _showProxyDialog(BuildContext context) {
               SettingBoxKey.systemProxyPort,
               systemProxyPort,
             );
+          },
+          child: const Text('确认'),
+        ),
+      ],
+    ),
+  );
+}
+
+void _showCustomApiDialog(BuildContext context, VoidCallback setState) {
+  final controller = TextEditingController(
+    text: GStorage.setting.get(SettingBoxKey.customApiBaseUrl) as String? ?? '',
+  );
+  showDialog(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('自定义 API 域名'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '将 api.bilibili.com 的请求反代到自建域名。B站按请求出口IP分配CDN线路，'
+            '海外出口的 playurl 不会下发全PCDN套餐，可有效规避被运营商屏蔽的PCDN节点。'
+            '需自建反代透传（如 nginx 反代 api.bilibili.com），重启后生效，留空恢复官方。',
+            style: TextStyle(
+              fontSize: 13,
+              color: ColorScheme.of(context).onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextFormField(
+            controller: controller,
+            decoration: const InputDecoration(
+              isDense: true,
+              labelText: '例如 https://bili-api.example.com',
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.all(Radius.circular(6)),
+              ),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: Get.back,
+          child: Text(
+            '取消',
+            style: TextStyle(color: ColorScheme.of(context).outline),
+          ),
+        ),
+        TextButton(
+          onPressed: () {
+            Get.back();
+            GStorage.setting.put(
+              SettingBoxKey.customApiBaseUrl,
+              controller.text.trim(),
+            );
+            setState();
           },
           child: const Text('确认'),
         ),

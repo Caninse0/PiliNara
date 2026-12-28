@@ -530,10 +530,13 @@ abstract final class Pref {
   );
 
   static CDNService get defaultCDNService {
-    if (_setting.get(SettingBoxKey.CDNService) case final String cdnName) {
-      return CDNService.values.byName(cdnName);
+    final stored = _setting.get(SettingBoxKey.CDNService);
+    if (stored is String && stored != CDNService.baseUrl.name) {
+      return CDNService.values.byName(stored);
     }
-    return CDNService.backupUrl;
+    // 基础URL 可能命中 PCDN 被运营商屏蔽：
+    // 未设置过 CDN，或曾选过“基础URL”时，默认改走华为云融合CDN（hw）
+    return CDNService.hw;
   }
 
   static String? get customCDNUrl {
@@ -1939,4 +1942,19 @@ abstract final class Pref {
 
   static bool get autoWearMedal =>
       _setting.get(SettingBoxKey.autoWearMedal, defaultValue: false);
+
+  /// 自定义 API 反代域名（覆盖 api.bilibili.com）。
+  /// 支持完整 origin（https://xxx）或纯域名（自动补 https://），未设置返回 null。
+  static Uri? get customApiOrigin {
+    final value = _setting.get(SettingBoxKey.customApiBaseUrl);
+    if (value is! String) return null;
+    var v = value.trim();
+    if (v.isEmpty) return null;
+    if (!v.startsWith('http://') && !v.startsWith('https://')) {
+      v = 'https://$v';
+    }
+    final uri = Uri.tryParse(v);
+    if (uri == null || uri.host.isEmpty) return null;
+    return uri;
+  }
 }
